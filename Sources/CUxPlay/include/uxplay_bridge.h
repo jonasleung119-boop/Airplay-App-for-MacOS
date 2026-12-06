@@ -25,6 +25,7 @@ typedef struct ux_server_config_s {
     int nohold;
     int pin_code;                // -1 to disable PIN, or 0..9999
     int log_level;               // 0=none..7=debug
+    int audio_delay_micros;      // -1 for default (250000), or e.g. 50000 for low latency
 } ux_server_config_t;
 
 typedef struct ux_callbacks_s {
@@ -64,6 +65,7 @@ ux_server_t *ux_server_start(const ux_server_config_t *config,
 
 void ux_server_stop(ux_server_t *server);
 void ux_server_disconnect(ux_server_t *server);
+void ux_server_set_log_level(ux_server_t *server, int level);
 int ux_server_get_dnssd_fd(ux_server_t *server, int service);
 int ux_server_process_dnssd(ux_server_t *server, int service);
 uint64_t ux_get_local_time_ns(void);

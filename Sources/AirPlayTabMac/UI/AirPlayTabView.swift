@@ -9,7 +9,6 @@ struct AirPlayTabView: View {
     @State private var isHoveringCanvas = false
     @State private var isEditingName = false
     @State private var draftName = ""
-    @State private var showLogs = false
 
     var body: some View {
         ZStack {
@@ -18,6 +17,13 @@ struct AirPlayTabView: View {
             if session.status.isStreaming {
                 VideoPlayerView(displayLayer: session.videoRenderer.displayLayer)
                     .ignoresSafeArea()
+                    .overlay(alignment: .topTrailing) {
+                        if session.showDebugInfo {
+                            debugOverlayCard
+                                .padding(14)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                        }
+                    }
                     .overlay(alignment: .bottom) {
                         if isHoveringCanvas {
                             streamingHUD
@@ -40,15 +46,15 @@ struct AirPlayTabView: View {
     // MARK: - Standby / Idle View
 
     private var standbyView: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 18) {
             Spacer()
 
             ZStack {
                 Circle()
                     .fill(Color.accentColor.opacity(0.14))
-                    .frame(width: 88, height: 88)
+                    .frame(width: 82, height: 82)
                 Image(systemName: "airplayvideo")
-                    .font(.system(size: 38, weight: .medium))
+                    .font(.system(size: 36, weight: .medium))
                     .foregroundStyle(Color.accentColor)
             }
 
@@ -102,7 +108,7 @@ struct AirPlayTabView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
+                .frame(maxWidth: 440)
 
             HStack(spacing: 12) {
                 Button {
@@ -121,14 +127,25 @@ struct AirPlayTabView: View {
                 .buttonStyle(.bordered)
 
                 Button {
-                    showLogs.toggle()
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        session.showDebugInfo.toggle()
+                    }
                 } label: {
-                    Label(showLogs ? "Hide Logs" : "Logs", systemImage: "terminal")
+                    Label(session.showDebugInfo ? "Hide Debug" : "Debug Info", systemImage: "ladybug")
                 }
                 .buttonStyle(.bordered)
             }
 
-            HStack(spacing: 18) {
+            HStack(spacing: 16) {
+                Toggle("Low Latency", isOn: Binding(
+                    get: { session.lowLatencyMode },
+                    set: { newVal in
+                        session.lowLatencyMode = newVal
+                        session.restart()
+                    }
+                ))
+                .toggleStyle(.switch)
+
                 Toggle("HEVC (4K)", isOn: Binding(
                     get: { session.enableH265 },
                     set: { newVal in
@@ -158,15 +175,16 @@ struct AirPlayTabView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-            .padding(.top, 4)
+            .padding(.top, 2)
 
-            if showLogs {
-                logDrawer
+            if session.showDebugInfo {
+                standbyDebugPanel
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             Spacer()
         }
-        .padding(28)
+        .padding(26)
         .background(
             LinearGradient(
                 colors: [Color(white: 0.11), Color.black],
@@ -184,6 +202,11 @@ struct AirPlayTabView: View {
             Text(session.status.badgeText)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
+            if session.lowLatencyMode {
+                Text("• Low Latency")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.green.opacity(0.9))
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
@@ -200,27 +223,165 @@ struct AirPlayTabView: View {
         }
     }
 
-    private var logDrawer: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 3) {
-                ForEach(Array(session.recentLogs.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .textSelection(.enabled)
+    // MARK: - Debug Views
+
+    private var standbyDebugPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Debug Info", systemImage: "ladybug.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Toggle("Verbose C Logs", isOn: $session.verboseLogs)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.caption2)
+                Button("Copy") { session.copyLogsToPasteboard() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                Button("Clear") { session.clearLogs() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+
+            HStack(spacing: 16) {
+                debugMetricCell("Port", session.debugMetrics.port > 0 ? "\(session.debugMetrics.port)" : "--")
+                debugMetricCell("Device ID", session.debugMetrics.deviceID)
+                debugMetricCell("Mode", session.lowLatencyMode ? "Low Latency (50ms)" : "Standard (250ms)")
+                debugMetricCell("Codec", session.enableH265 ? "HEVC / H.264" : "H.264")
+            }
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(session.recentLogs.enumerated()), id: \.offset) { _, line in
+                        Text(line)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.82))
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+            .frame(maxWidth: 620, maxHeight: 135)
+            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .padding(12)
+        .frame(maxWidth: 640)
+        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var debugOverlayCard: some View {
+        let m = session.debugMetrics
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "ladybug.fill")
+                    .foregroundStyle(.green)
+                Text("Stream Debug")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Toggle("Verbose", isOn: $session.verboseLogs)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.caption2)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        session.showDebugInfo = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider().opacity(0.3)
+
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                GridRow {
+                    Text("Device").foregroundStyle(.secondary)
+                    Text("\(session.activeDeviceName)\(session.activeDeviceModel.isEmpty ? "" : " (\(session.activeDeviceModel))")")
+                }
+                GridRow {
+                    Text("Video").foregroundStyle(.secondary)
+                    Text("\(session.videoSize.width > 0 ? "\(Int(session.videoSize.width))×\(Int(session.videoSize.height))" : "--") • \(session.codecLabel) • \(String(format: "%.1f", m.fps)) fps")
+                }
+                GridRow {
+                    Text("Bitrate").foregroundStyle(.secondary)
+                    Text(String(format: "%.2f Mbps • Frame %.1f KB", m.videoBitrateMbps, m.lastFrameKB))
+                }
+                GridRow {
+                    Text("Net Latency").foregroundStyle(.secondary)
+                    if let netMs = m.networkLatencyMs {
+                        Text(String(format: "%.1f ms", netMs))
+                            .foregroundStyle(netMs < 40 ? .green : (netMs < 100 ? .yellow : .orange))
+                    } else {
+                        Text("Syncing…").foregroundStyle(.secondary)
+                    }
+                }
+                GridRow {
+                    Text("Decode Queue").foregroundStyle(.secondary)
+                    Text(String(format: "%.2f ms • Frames %llu (Drop %llu)", m.enqueueTimeMs, m.framesTotal, m.droppedVideoPackets))
+                }
+                GridRow {
+                    Text("Audio").foregroundStyle(.secondary)
+                    Text(String(format: "%@ • %.0f kbps • Q %d (Drop %llu)", m.audioCodec, m.audioBitrateKbps, m.audioPendingBuffers, m.audioDroppedBacklog))
+                }
+                GridRow {
+                    Text("Endpoint").foregroundStyle(.secondary)
+                    Text("Port \(m.port) • \(session.lowLatencyMode ? "TCP_NODELAY + 50ms" : "Standard")")
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
+            .font(.system(size: 11, design: .monospaced))
+
+            if !session.recentLogs.isEmpty {
+                Divider().opacity(0.3)
+                HStack {
+                    Text("Recent Log")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Copy") { session.copyLogsToPasteboard() }
+                        .buttonStyle(.borderless)
+                        .font(.caption2)
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(session.recentLogs.suffix(12).enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 74)
+            }
         }
-        .frame(maxWidth: 540, maxHeight: 140)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .padding(12)
+        .frame(width: 340)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+        .shadow(radius: 14)
+    }
+
+    private func debugMetricCell(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 11, design: .monospaced).weight(.medium))
+                .foregroundStyle(.white)
+        }
     }
 
     // MARK: - Streaming HUD
 
     private var streamingHUD: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 13) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.activeDeviceName.isEmpty ? session.receiverName : session.activeDeviceName)
                     .font(.caption.weight(.semibold))
@@ -232,6 +393,9 @@ struct AirPlayTabView: View {
                     Text("• \(session.codecLabel)")
                     if session.fps > 0 {
                         Text("• \(Int(session.fps.rounded())) fps")
+                    }
+                    if let netMs = session.debugMetrics.networkLatencyMs {
+                        Text(String(format: "• %.0f ms", netMs))
                     }
                 }
                 .font(.caption2.monospacedDigit())
@@ -253,7 +417,18 @@ struct AirPlayTabView: View {
                 get: { Double(session.volume) },
                 set: { session.volume = Float($0) }
             ), in: 0...1)
-            .frame(width: 72)
+            .frame(width: 68)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    session.showDebugInfo.toggle()
+                }
+            } label: {
+                Image(systemName: session.showDebugInfo ? "ladybug.fill" : "ladybug")
+                    .foregroundStyle(session.showDebugInfo ? .green : .white)
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Debug Info (⌘D)")
 
             Button {
                 onFitAspectRatio()

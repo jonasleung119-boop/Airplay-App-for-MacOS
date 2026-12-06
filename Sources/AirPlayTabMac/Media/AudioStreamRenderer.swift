@@ -1,13 +1,40 @@
 import AudioToolbox
 import AVFoundation
 import Foundation
+import os
 
-/// Decodes AirPlay audio packets (PCM, ALAC, AAC-LC, AAC-ELD) via AudioToolbox and plays them via `AVAudioEngine`.
+struct AudioTelemetrySnapshot: Equatable {
+    var codecName: String = "Idle"
+    var packetsTotal: UInt64 = 0
+    var packetsInterval: UInt64 = 0
+    var bytesInterval: UInt64 = 0
+    var droppedBacklog: UInt64 = 0
+    var pendingBuffers: Int = 0
+    var airplayDB: Float = 0
+}
+
+/// Decodes AirPlay audio packets (PCM, ALAC, AAC-LC, AAC-ELD) directly via AudioToolbox and schedules them on `AVAudioEngine`.
 final class AudioStreamRenderer {
-    private let queue = DispatchQueue(label: "com.airplaytab.audio.decode", qos: .userInteractive)
+    private struct State {
+        var engine = AVAudioEngine()
+        var playerNode = AVAudioPlayerNode()
+        var currentCompressionType: UInt8 = 0
+        var converter: AudioConverterRef?
+        var isEngineConfigured = false
+        var airplayVolume: Float = 1.0
+        var airplayDB: Float = 0.0
+        var userVolume: Float = 1.0
+        var isMuted: Bool = false
+        var lowLatencyMode: Bool = true
 
-    private var engine = AVAudioEngine()
-    private var playerNode = AVAudioPlayerNode()
+        var packetsTotal: UInt64 = 0
+        var packetsInterval: UInt64 = 0
+        var bytesInterval: UInt64 = 0
+        var droppedBacklog: UInt64 = 0
+    }
+
+    private let stateLock = OSAllocatedUnfairLock(initialState: State())
+    private let pendingLock = OSAllocatedUnfairLock(initialState: 0)
     private let outputFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
         sampleRate: 44_100,
@@ -15,123 +42,189 @@ final class AudioStreamRenderer {
         interleaved: false
     )!
 
-    private var currentCompressionType: UInt8 = 0
-    private var converter: AudioConverterRef?
-    private var isEngineConfigured = false
-
-    private var airplayVolume: Float = 1.0
-    private var userVolume: Float = 1.0
-    private var isMuted: Bool = false
-
     init() {
-        configureEngineIfNeeded()
+        stateLock.withLock { state in
+            Self.configureEngineIfNeeded(&state, outputFormat: outputFormat)
+        }
     }
 
     deinit {
         stop()
     }
 
+    func setLowLatencyMode(_ enabled: Bool) {
+        stateLock.withLock { state in
+            state.lowLatencyMode = enabled
+        }
+    }
+
     func setAirPlayVolumeDB(_ db: Float) {
-        queue.async { [weak self] in
-            guard let self else { return }
+        stateLock.withLock { state in
+            state.airplayDB = db
             if db <= -144.0 {
-                self.airplayVolume = 0.0
+                state.airplayVolume = 0.0
             } else {
                 let linear = pow(10.0, Double(db) / 20.0)
-                self.airplayVolume = Float(min(max(linear, 0.0), 1.0))
+                state.airplayVolume = Float(min(max(linear, 0.0), 1.0))
             }
-            self.applyEffectiveVolume()
+            Self.applyEffectiveVolume(&state)
         }
     }
 
     func setUserVolume(_ volume: Float, muted: Bool) {
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.userVolume = min(max(volume, 0.0), 1.0)
-            self.isMuted = muted
-            self.applyEffectiveVolume()
+        stateLock.withLock { state in
+            state.userVolume = min(max(volume, 0.0), 1.0)
+            state.isMuted = muted
+            Self.applyEffectiveVolume(&state)
         }
     }
 
     func configureFormat(compressionType: UInt8) {
-        queue.async { [weak self] in
-            self?.ensureConverter(for: compressionType)
+        stateLock.withLock { state in
+            Self.ensureConverter(&state, compressionType: compressionType)
         }
     }
 
-    func enqueuePacket(compressionType: UInt8, data: Data) {
-        queue.async { [weak self] in
-            guard let self, !data.isEmpty else { return }
-            self.configureEngineIfNeeded()
-            if !self.engine.isRunning {
-                try? self.engine.start()
+    func enqueuePacketBytes(compressionType: UInt8, pointer: UnsafePointer<UInt8>, count: Int) {
+        guard count > 0 else { return }
+
+        let queuedCount = pendingLock.withLock { $0 }
+        let pcmBuffer: AVAudioPCMBuffer? = stateLock.withLock { state in
+            state.bytesInterval += UInt64(count)
+            Self.configureEngineIfNeeded(&state, outputFormat: outputFormat)
+            if !state.engine.isRunning {
+                try? state.engine.start()
             }
-            if !self.playerNode.isPlaying {
-                self.playerNode.play()
+            if !state.playerNode.isPlaying {
+                state.playerNode.play()
             }
 
-            if self.currentCompressionType != compressionType || (compressionType != 1 && self.converter == nil) {
-                self.ensureConverter(for: compressionType)
+            if state.currentCompressionType != compressionType || (compressionType != 1 && state.converter == nil) {
+                Self.ensureConverter(&state, compressionType: compressionType)
             }
 
-            guard let pcmBuffer = self.decodeToPCM(compressionType: compressionType, data: data) else {
-                return
+            // Cap queued audio backlog so audio stays tight with low-latency video.
+            let maxQueuedBuffers = state.lowLatencyMode ? 5 : 16
+            if queuedCount >= maxQueuedBuffers {
+                state.droppedBacklog += 1
+                return nil
             }
-            self.playerNode.scheduleBuffer(pcmBuffer, completionHandler: nil)
+
+            guard let decoded = Self.decodeToPCM(
+                converter: state.converter,
+                outputFormat: outputFormat,
+                compressionType: compressionType,
+                pointer: pointer,
+                count: count
+            ) else {
+                return nil
+            }
+
+            state.packetsTotal += 1
+            state.packetsInterval += 1
+            return decoded
+        }
+
+        guard let pcmBuffer else { return }
+
+        pendingLock.withLock { $0 += 1 }
+        let playerNode = stateLock.withLock { $0.playerNode }
+        playerNode.scheduleBuffer(pcmBuffer) { [weak self] in
+            self?.pendingLock.withLock { count in
+                count = max(0, count - 1)
+            }
         }
     }
 
     func flush() {
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.playerNode.stop()
-            if let converter = self.converter {
+        stateLock.withLock { state in
+            state.playerNode.stop()
+            if let converter = state.converter {
                 AudioConverterReset(converter)
             }
-            if self.engine.isRunning {
-                self.playerNode.play()
+            if state.engine.isRunning {
+                state.playerNode.play()
             }
         }
+        pendingLock.withLock { $0 = 0 }
     }
 
     func stop() {
-        queue.sync {
-            playerNode.stop()
-            engine.stop()
-            if let converter {
+        stateLock.withLock { state in
+            state.playerNode.stop()
+            state.engine.stop()
+            if let converter = state.converter {
                 AudioConverterDispose(converter)
-                self.converter = nil
+                state.converter = nil
             }
-            currentCompressionType = 0
+            state.currentCompressionType = 0
+            state.packetsInterval = 0
+            state.bytesInterval = 0
+        }
+        pendingLock.withLock { $0 = 0 }
+    }
+
+    func resetTelemetryStats() {
+        stateLock.withLock { state in
+            state.packetsTotal = 0
+            state.packetsInterval = 0
+            state.bytesInterval = 0
+            state.droppedBacklog = 0
         }
     }
 
-    private func configureEngineIfNeeded() {
-        guard !isEngineConfigured else { return }
-        engine.attach(playerNode)
-        engine.connect(playerNode, to: engine.mainMixerNode, format: outputFormat)
-        isEngineConfigured = true
-        applyEffectiveVolume()
+    func consumeIntervalSnapshot() -> AudioTelemetrySnapshot {
+        let pending = pendingLock.withLock { $0 }
+        return stateLock.withLock { state in
+            let codecName: String
+            switch state.currentCompressionType {
+            case 1: codecName = "PCM"
+            case 2: codecName = "ALAC"
+            case 4: codecName = "AAC-LC"
+            case 8: codecName = "AAC-ELD"
+            default: codecName = "Idle"
+            }
+            let snap = AudioTelemetrySnapshot(
+                codecName: codecName,
+                packetsTotal: state.packetsTotal,
+                packetsInterval: state.packetsInterval,
+                bytesInterval: state.bytesInterval,
+                droppedBacklog: state.droppedBacklog,
+                pendingBuffers: pending,
+                airplayDB: state.airplayDB
+            )
+            state.packetsInterval = 0
+            state.bytesInterval = 0
+            return snap
+        }
     }
 
-    private func applyEffectiveVolume() {
-        let effective = isMuted ? 0.0 : (airplayVolume * userVolume)
-        playerNode.volume = effective
+    // MARK: - Private Helpers
+
+    private static func configureEngineIfNeeded(_ state: inout State, outputFormat: AVAudioFormat) {
+        guard !state.isEngineConfigured else { return }
+        state.engine.attach(state.playerNode)
+        state.engine.connect(state.playerNode, to: state.engine.mainMixerNode, format: outputFormat)
+        state.isEngineConfigured = true
+        applyEffectiveVolume(&state)
     }
 
-    private func ensureConverter(for compressionType: UInt8) {
-        if currentCompressionType == compressionType && (compressionType == 1 || converter != nil) {
+    private static func applyEffectiveVolume(_ state: inout State) {
+        state.playerNode.volume = state.isMuted ? 0.0 : (state.airplayVolume * state.userVolume)
+    }
+
+    private static func ensureConverter(_ state: inout State, compressionType: UInt8) {
+        if state.currentCompressionType == compressionType && (compressionType == 1 || state.converter != nil) {
             return
         }
 
-        if let existing = converter {
+        if let existing = state.converter {
             AudioConverterDispose(existing)
-            converter = nil
+            state.converter = nil
         }
-        currentCompressionType = compressionType
+        state.currentCompressionType = compressionType
 
         if compressionType == 1 {
-            // Raw S16LE PCM; converted directly without AudioConverter.
             return
         }
 
@@ -145,7 +238,7 @@ final class AudioStreamRenderer {
         case 2: // ALAC 44100/16/2 spf=352
             inDesc.mFormatID = kAudioFormatAppleLossless
             inDesc.mFramesPerPacket = 352
-            inDesc.mFormatFlags = 1 // 16-bit source
+            inDesc.mFormatFlags = 1
             magicCookie = [
                 0x00, 0x00, 0x00, 0x24, 0x61, 0x6C, 0x61, 0x63,
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x60,
@@ -153,14 +246,14 @@ final class AudioStreamRenderer {
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x00, 0x00, 0xAC, 0x44
             ]
-        case 4: // AAC-LC 44100/2 spf=1024, ASC=0x12 0x10
+        case 4: // AAC-LC 44100/2 spf=1024
             inDesc.mFormatID = kAudioFormatMPEG4AAC
             inDesc.mFramesPerPacket = 1024
-            magicCookie = Self.makeESDSCookie(audioSpecificConfig: [0x12, 0x10])
-        case 8: // AAC-ELD 44100/2 spf=480, ASC=0xF8 0xE8 0x50 0x00
+            magicCookie = makeESDSCookie(audioSpecificConfig: [0x12, 0x10])
+        case 8: // AAC-ELD 44100/2 spf=480
             inDesc.mFormatID = kAudioFormatMPEG4AAC_ELD
             inDesc.mFramesPerPacket = 480
-            magicCookie = Self.makeESDSCookie(audioSpecificConfig: [0xF8, 0xE8, 0x50, 0x00])
+            magicCookie = makeESDSCookie(audioSpecificConfig: [0xF8, 0xE8, 0x50, 0x00])
         default:
             return
         }
@@ -193,13 +286,18 @@ final class AudioStreamRenderer {
                 )
             }
         }
-        converter = newConverter
+        state.converter = newConverter
     }
 
-    private func decodeToPCM(compressionType: UInt8, data: Data) -> AVAudioPCMBuffer? {
+    private static func decodeToPCM(
+        converter: AudioConverterRef?,
+        outputFormat: AVAudioFormat,
+        compressionType: UInt8,
+        pointer: UnsafePointer<UInt8>,
+        count: Int
+    ) -> AVAudioPCMBuffer? {
         if compressionType == 1 {
-            // S16LE interleaved -> Float32 non-interleaved
-            let frameCount = data.count / 4
+            let frameCount = count / 4
             guard frameCount > 0,
                   let buffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: AVAudioFrameCount(frameCount)),
                   let left = buffer.floatChannelData?[0],
@@ -207,13 +305,12 @@ final class AudioStreamRenderer {
                 return nil
             }
             buffer.frameLength = AVAudioFrameCount(frameCount)
-            data.withUnsafeBytes { raw in
-                let samples = raw.bindMemory(to: Int16.self)
-                let scale: Float = 1.0 / 32768.0
-                for i in 0..<frameCount {
-                    left[i] = Float(Int16(littleEndian: samples[i * 2])) * scale
-                    right[i] = Float(Int16(littleEndian: samples[i * 2 + 1])) * scale
-                }
+            let rawPtr = UnsafeRawPointer(pointer)
+            let samples = rawPtr.bindMemory(to: Int16.self, capacity: frameCount * 2)
+            let scale: Float = 1.0 / 32768.0
+            for i in 0..<frameCount {
+                left[i] = Float(Int16(littleEndian: samples[i * 2])) * scale
+                right[i] = Float(Int16(littleEndian: samples[i * 2 + 1])) * scale
             }
             return buffer
         }
@@ -246,46 +343,41 @@ final class AudioStreamRenderer {
             }
         }
 
+        let context = DecodeContext(basePtr: UnsafeRawPointer(pointer), byteCount: count)
         var ioOutputDataPackets = maxFrames
 
-        let status: OSStatus = data.withUnsafeBytes { rawInput in
-            guard let basePtr = rawInput.baseAddress else { return -1 }
-            let context = DecodeContext(basePtr: basePtr, byteCount: data.count)
-
-            let inputProc: AudioConverterComplexInputDataProc = { _, ioNumberDataPackets, ioData, outDataPacketDescription, inUserData in
-                guard let inUserData else {
-                    ioNumberDataPackets.pointee = 0
-                    return -1
-                }
-                let ctx = Unmanaged<DecodeContext>.fromOpaque(inUserData).takeUnretainedValue()
-                if ctx.consumed {
-                    ioNumberDataPackets.pointee = 0
-                    return noErr
-                }
-                ctx.consumed = true
-                ioNumberDataPackets.pointee = 1
-                ioData.pointee.mNumberBuffers = 1
-                ioData.pointee.mBuffers.mNumberChannels = 2
-                ioData.pointee.mBuffers.mDataByteSize = ctx.byteCount
-                ioData.pointee.mBuffers.mData = ctx.basePtr
-                if let outDataPacketDescription {
-                    outDataPacketDescription.pointee = withUnsafeMutablePointer(to: &ctx.packetDesc) { $0 }
-                }
+        let inputProc: AudioConverterComplexInputDataProc = { _, ioNumberDataPackets, ioData, outDataPacketDescription, inUserData in
+            guard let inUserData else {
+                ioNumberDataPackets.pointee = 0
+                return -1
+            }
+            let ctx = Unmanaged<DecodeContext>.fromOpaque(inUserData).takeUnretainedValue()
+            if ctx.consumed {
+                ioNumberDataPackets.pointee = 0
                 return noErr
             }
-
-            let unmanaged = Unmanaged.passUnretained(context)
-            return AudioConverterFillComplexBuffer(
-                converter,
-                inputProc,
-                unmanaged.toOpaque(),
-                &ioOutputDataPackets,
-                pcmBuffer.mutableAudioBufferList,
-                nil
-            )
+            ctx.consumed = true
+            ioNumberDataPackets.pointee = 1
+            ioData.pointee.mNumberBuffers = 1
+            ioData.pointee.mBuffers.mNumberChannels = 2
+            ioData.pointee.mBuffers.mDataByteSize = ctx.byteCount
+            ioData.pointee.mBuffers.mData = ctx.basePtr
+            if let outDataPacketDescription {
+                outDataPacketDescription.pointee = withUnsafeMutablePointer(to: &ctx.packetDesc) { $0 }
+            }
+            return noErr
         }
 
-        // Note: AudioConverterFillComplexBuffer may return noErr or kAudioConverterErr_InvalidInputSize/EOF on partial; check produced frames.
+        let unmanaged = Unmanaged.passUnretained(context)
+        let status = AudioConverterFillComplexBuffer(
+            converter,
+            inputProc,
+            unmanaged.toOpaque(),
+            &ioOutputDataPackets,
+            pcmBuffer.mutableAudioBufferList,
+            nil
+        )
+
         if status != noErr && ioOutputDataPackets == 0 {
             return nil
         }
@@ -295,21 +387,20 @@ final class AudioStreamRenderer {
     }
 
     private static func makeESDSCookie(audioSpecificConfig asc: [UInt8]) -> [UInt8] {
-        // Minimal MP4 esds box payload for AudioConverter MPEG-4 AAC
         let ascLen = UInt8(asc.count)
         let decConfigLen = UInt8(13 + 2 + asc.count)
         let esLen = UInt8(3 + 2 + Int(decConfigLen) + 3)
         var cookie: [UInt8] = [
-            0x03, esLen, 0x00, 0x00, 0x00, // ES_Descriptor
-            0x04, decConfigLen,            // DecoderConfigDescriptor
-            0x40, 0x15,                    // MPEG-4 Audio, AudioStream
-            0x00, 0x00, 0x00,              // bufferSizeDB
-            0x00, 0x00, 0x00, 0x00,        // maxBitrate
-            0x00, 0x00, 0x00, 0x00,        // avgBitrate
-            0x05, ascLen                   // DecoderSpecificInfo
+            0x03, esLen, 0x00, 0x00, 0x00,
+            0x04, decConfigLen,
+            0x40, 0x15,
+            0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x05, ascLen
         ]
         cookie.append(contentsOf: asc)
-        cookie.append(contentsOf: [0x06, 0x01, 0x02]) // SLConfigDescriptor
+        cookie.append(contentsOf: [0x06, 0x01, 0x02])
         return cookie
     }
 }

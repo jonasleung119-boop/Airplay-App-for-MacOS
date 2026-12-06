@@ -355,6 +355,10 @@ ux_server_t *ux_server_start(const ux_server_config_t *config,
     raop_set_plist(server->raop, "maxFPS", (int) fps);
     raop_set_plist(server->raop, "overscanned", 0);
 
+    if (config->audio_delay_micros >= 0) {
+        raop_set_plist(server->raop, "audio_delay_micros", config->audio_delay_micros);
+    }
+
     if (config->pin_code >= 0) {
         raop_set_plist(server->raop, "pin", config->pin_code);
     }
@@ -423,6 +427,12 @@ void ux_server_stop(ux_server_t *server) {
 void ux_server_disconnect(ux_server_t *server) {
     if (server && server->raop) {
         raop_remove_known_connections(server->raop);
+    }
+}
+
+void ux_server_set_log_level(ux_server_t *server, int level) {
+    if (server && server->raop) {
+        raop_set_log_level(server->raop, level);
     }
 }
 

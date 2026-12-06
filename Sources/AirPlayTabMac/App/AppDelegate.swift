@@ -62,6 +62,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activeController()?.session.disconnectClient()
     }
 
+    @objc func toggleDebugInfoAction(_ sender: Any?) {
+        activeController()?.session.showDebugInfo.toggle()
+    }
+
+    @objc func toggleLowLatencyAction(_ sender: Any?) {
+        guard let session = activeController()?.session else { return }
+        session.lowLatencyMode.toggle()
+        session.restart()
+    }
+
     @objc func renameReceiverAction(_ sender: Any?) {
         guard let controller = activeController(), let window = controller.window else { return }
         let alert = NSAlert()
@@ -157,6 +167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         muteItem.keyEquivalentModifierMask = [.command, .shift]
         let pinItem = streamMenu.addItem(withTitle: "Always on Top", action: #selector(toggleAlwaysOnTopAction(_:)), keyEquivalent: "t")
         pinItem.keyEquivalentModifierMask = [.command, .option]
+        streamMenu.addItem(withTitle: "Show / Hide Debug Info", action: #selector(toggleDebugInfoAction(_:)), keyEquivalent: "d")
+        streamMenu.addItem(withTitle: "Toggle Low Latency Mode", action: #selector(toggleLowLatencyAction(_:)), keyEquivalent: "l")
         streamMenu.addItem(.separator())
         streamMenu.addItem(withTitle: "Disconnect Device", action: #selector(disconnectClientAction(_:)), keyEquivalent: "")
 

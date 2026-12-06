@@ -262,6 +262,15 @@ raop_rtp_mirror_thread(void *arg)
             }
 
             int option = 1;
+            if (setsockopt(stream_fd, IPPROTO_TCP, TCP_NODELAY, CAST &option, sizeof(option)) < 0) {
+                int sock_err = SOCKET_GET_ERROR();
+                logger_log(raop_rtp_mirror->logger, LOGGER_WARNING,
+                           "raop_rtp_mirror could not set TCP_NODELAY %d %s", sock_err, SOCKET_ERROR_STRING(sock_err));
+            }
+            int rcvbuf = 2 * 1024 * 1024;
+            setsockopt(stream_fd, SOL_SOCKET, SO_RCVBUF, CAST &rcvbuf, sizeof(rcvbuf));
+
+            option = 1;
             if (setsockopt(stream_fd, SOL_SOCKET, SO_KEEPALIVE, CAST &option, sizeof(option)) < 0) {
                 int sock_err = SOCKET_GET_ERROR();
                 logger_log(raop_rtp_mirror->logger, LOGGER_WARNING,
