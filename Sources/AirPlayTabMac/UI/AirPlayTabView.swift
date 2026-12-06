@@ -5,6 +5,7 @@ struct AirPlayTabView: View {
     var onNewTab: () -> Void
     var onFitAspectRatio: () -> Void
     var onToggleAlwaysOnTop: (Bool) -> Void
+    var onOpenDebugWindow: () -> Void
 
     @State private var isHoveringCanvas = false
     @State private var isEditingName = false
@@ -18,7 +19,7 @@ struct AirPlayTabView: View {
                 VideoPlayerView(displayLayer: session.videoRenderer.displayLayer)
                     .ignoresSafeArea()
                     .overlay(alignment: .topTrailing) {
-                        if session.showDebugInfo {
+                        if session.showDebugInfo && !session.isDebugWindowOpen {
                             debugOverlayCard
                                 .padding(14)
                                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
@@ -127,11 +128,22 @@ struct AirPlayTabView: View {
                 .buttonStyle(.bordered)
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        session.showDebugInfo.toggle()
+                    if session.isDebugWindowOpen {
+                        onOpenDebugWindow()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            session.showDebugInfo.toggle()
+                        }
                     }
                 } label: {
-                    Label(session.showDebugInfo ? "Hide Debug" : "Debug Info", systemImage: "ladybug")
+                    Label(session.isDebugWindowOpen ? "Focus Debug Window" : (session.showDebugInfo ? "Hide Debug" : "Debug Info"), systemImage: "ladybug")
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    onOpenDebugWindow()
+                } label: {
+                    Label("Debug Window", systemImage: "macwindow.on.rectangle")
                 }
                 .buttonStyle(.bordered)
             }
@@ -177,7 +189,7 @@ struct AirPlayTabView: View {
             .foregroundStyle(.secondary)
             .padding(.top, 2)
 
-            if session.showDebugInfo {
+            if session.showDebugInfo && !session.isDebugWindowOpen {
                 standbyDebugPanel
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
@@ -236,6 +248,9 @@ struct AirPlayTabView: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .font(.caption2)
+                Button("Pop Out") { onOpenDebugWindow() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                 Button("Copy") { session.copyLogsToPasteboard() }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
@@ -285,6 +300,15 @@ struct AirPlayTabView: View {
                     .controlSize(.mini)
                     .font(.caption2)
                 Button {
+                    onOpenDebugWindow()
+                } label: {
+                    Image(systemName: "arrow.up.forward.square")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Open in Separate Window (⇧⌘D)")
+                Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         session.showDebugInfo = false
                     }
@@ -306,6 +330,10 @@ struct AirPlayTabView: View {
                 GridRow {
                     Text("Video").foregroundStyle(.secondary)
                     Text("\(session.videoSize.width > 0 ? "\(Int(session.videoSize.width))×\(Int(session.videoSize.height))" : "--") • \(session.codecLabel) • \(String(format: "%.1f", m.fps)) fps")
+                }
+                GridRow {
+                    Text("Decoder").foregroundStyle(.secondary)
+                    Text(m.usingRealTimeVT ? "VT RealTime (IOSurface)" : "SampleBuffer Direct")
                 }
                 GridRow {
                     Text("Bitrate").foregroundStyle(.secondary)
@@ -420,15 +448,19 @@ struct AirPlayTabView: View {
             .frame(width: 68)
 
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    session.showDebugInfo.toggle()
+                if session.isDebugWindowOpen {
+                    onOpenDebugWindow()
+                } else {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        session.showDebugInfo.toggle()
+                    }
                 }
             } label: {
-                Image(systemName: session.showDebugInfo ? "ladybug.fill" : "ladybug")
-                    .foregroundStyle(session.showDebugInfo ? .green : .white)
+                Image(systemName: (session.showDebugInfo || session.isDebugWindowOpen) ? "ladybug.fill" : "ladybug")
+                    .foregroundStyle((session.showDebugInfo || session.isDebugWindowOpen) ? .green : .white)
             }
             .buttonStyle(.plain)
-            .help("Toggle Debug Info (⌘D)")
+            .help("Toggle Debug Info (⌘D) • Separate Window (⇧⌘D)")
 
             Button {
                 onFitAspectRatio()

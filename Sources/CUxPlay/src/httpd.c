@@ -374,6 +374,9 @@ httpd_thread(void *arg)
 
     bool logger_debug = (logger_get_level(httpd->logger) >= LOGGER_DEBUG);
     assert(httpd);
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
 
     while (1) {
         fd_set rfds;

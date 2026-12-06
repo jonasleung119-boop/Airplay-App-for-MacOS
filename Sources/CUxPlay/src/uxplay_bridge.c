@@ -19,6 +19,7 @@ struct ux_server_s {
     void *user_data;
     double current_volume;
     int pin_pw;
+    int log_level;
 };
 
 static pthread_once_t g_ux_once = PTHREAD_ONCE_INIT;
@@ -30,7 +31,7 @@ static void ux_global_init_once(void) {
 
 static void bridge_log_cb(void *cls, int level, const char *msg) {
     ux_server_t *server = (ux_server_t *) cls;
-    if (server && server->callbacks.on_log) {
+    if (server && level <= server->log_level && server->callbacks.on_log) {
         server->callbacks.on_log(server->user_data, level, msg ? msg : "");
     }
 }
@@ -253,6 +254,7 @@ ux_server_t *ux_server_start(const ux_server_config_t *config,
     memcpy(&server->callbacks, callbacks, sizeof(ux_callbacks_t));
     server->user_data = user_data;
     server->pin_pw = (config->pin_code >= 0) ? 1 : 0;
+    server->log_level = config->log_level;
 
     int dnssd_error = 0;
     const char *name = config->server_name;
@@ -432,6 +434,7 @@ void ux_server_disconnect(ux_server_t *server) {
 
 void ux_server_set_log_level(ux_server_t *server, int level) {
     if (server && server->raop) {
+        server->log_level = level;
         raop_set_log_level(server->raop, level);
     }
 }

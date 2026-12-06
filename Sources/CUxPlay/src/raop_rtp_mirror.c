@@ -177,6 +177,10 @@ raop_rtp_mirror_thread(void *arg)
     raop_rtp_mirror_t *raop_rtp_mirror = arg;
     assert(raop_rtp_mirror);
 
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+
     int stream_fd = -1;
     unsigned char packet[128] = {0};
     unsigned char sps_pps[1024] = {0};

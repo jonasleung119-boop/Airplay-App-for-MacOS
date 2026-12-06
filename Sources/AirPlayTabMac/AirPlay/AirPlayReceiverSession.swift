@@ -51,6 +51,7 @@ struct DebugMetrics: Equatable {
     var audioVolumeDB: Float = 0
     var port: UInt16 = 0
     var deviceID: String = ""
+    var usingRealTimeVT: Bool = false
 }
 
 /// Manages one independent AirPlay receiver endpoint (Bonjour + RAOP/Mirroring + Audio/Video renderers) for a single tab.
@@ -81,6 +82,7 @@ final class AirPlayReceiverSession: ObservableObject, Identifiable {
     }
     @Published var isAlwaysOnTop: Bool = false
     @Published var showDebugInfo: Bool = false
+    @Published var isDebugWindowOpen: Bool = false
     @Published var verboseLogs: Bool = false {
         didSet {
             if let server {
@@ -106,6 +108,7 @@ final class AirPlayReceiverSession: ObservableObject, Identifiable {
     private var openConnections = 0
     private var storedPort: UInt16 = 0
     private let streamingNotifiedLock = OSAllocatedUnfairLock(initialState: false)
+    private var latencyActivity: NSObjectProtocol?
 
     private final class CallbackBox {
         weak var session: AirPlayReceiverSession?
@@ -224,6 +227,7 @@ final class AirPlayReceiverSession: ObservableObject, Identifiable {
             self.server = nil
         }
 
+        endLatencyActivity()
         callbackBoxRef?.release()
         callbackBoxRef = nil
 
@@ -273,6 +277,21 @@ final class AirPlayReceiverSession: ObservableObject, Identifiable {
 
     // MARK: - Private
 
+    private func beginLatencyActivityIfNeeded() {
+        guard latencyActivity == nil else { return }
+        latencyActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled],
+            reason: "Live AirPlay Screen Mirroring"
+        )
+    }
+
+    private func endLatencyActivity() {
+        if let activity = latencyActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            latencyActivity = nil
+        }
+    }
+
     private func startTelemetryTimer() {
         statsTimer?.invalidate()
         lastSampleTime = CFAbsoluteTimeGetCurrent()
@@ -313,8 +332,15 @@ final class AirPlayReceiverSession: ObservableObject, Identifiable {
             audioDroppedBacklog: a.droppedBacklog,
             audioVolumeDB: a.airplayDB,
             port: storedPort,
-            deviceID: deviceIDString
+            deviceID: deviceIDString,
+            usingRealTimeVT: v.usingRealTimeVT
         )
+
+        if status.isStreaming {
+            beginLatencyActivityIfNeeded()
+        } else {
+            endLatencyActivity()
+        }
     }
 
     private func attachDNSSDSources(server: OpaquePointer) {

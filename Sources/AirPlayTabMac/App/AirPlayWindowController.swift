@@ -8,16 +8,19 @@ final class AirPlayWindowController: NSWindowController, NSWindowDelegate {
     private var cancellables: Set<AnyCancellable> = []
     private var onNewTabRequested: ((NSWindow?) -> Void)?
     private var onCloseRequested: ((AirPlayWindowController) -> Void)?
+    private var onOpenDebugWindowRequested: ((AirPlayReceiverSession) -> Void)?
 
     init(
         tabIndex: Int,
         customName: String? = nil,
         onNewTabRequested: @escaping (NSWindow?) -> Void,
+        onOpenDebugWindowRequested: @escaping (AirPlayReceiverSession) -> Void,
         onCloseRequested: @escaping (AirPlayWindowController) -> Void
     ) {
         let session = AirPlayReceiverSession(tabIndex: tabIndex, customName: customName)
         self.session = session
         self.onNewTabRequested = onNewTabRequested
+        self.onOpenDebugWindowRequested = onOpenDebugWindowRequested
         self.onCloseRequested = onCloseRequested
 
         let window = NSWindow(
@@ -49,6 +52,10 @@ final class AirPlayWindowController: NSWindowController, NSWindowDelegate {
             },
             onToggleAlwaysOnTop: { [weak self] pinned in
                 self?.window?.level = pinned ? .floating : .normal
+            },
+            onOpenDebugWindow: { [weak self] in
+                guard let self else { return }
+                self.onOpenDebugWindowRequested?(self.session)
             }
         )
 

@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowControllers: [AirPlayWindowController] = []
+    private var debugWindowControllers: [UUID: DebugWindowController] = [:]
     private var nextTabNumber = 1
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -63,7 +64,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func toggleDebugInfoAction(_ sender: Any?) {
-        activeController()?.session.showDebugInfo.toggle()
+        guard let session = activeController()?.session else { return }
+        if session.isDebugWindowOpen {
+            openDebugWindow(for: session)
+        } else {
+            session.showDebugInfo.toggle()
+        }
+    }
+
+    @objc func openDebugWindowAction(_ sender: Any?) {
+        guard let session = activeController()?.session else { return }
+        if let existing = debugWindowControllers[session.id], existing.window?.isVisible == true {
+            existing.close()
+        } else {
+            openDebugWindow(for: session)
+        }
     }
 
     @objc func toggleLowLatencyAction(_ sender: Any?) {
@@ -100,7 +115,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onNewTabRequested: { [weak self] parentWin in
                 self?.openNewTab(in: parentWin)
             },
+            onOpenDebugWindowRequested: { [weak self] session in
+                self?.openDebugWindow(for: session)
+            },
             onCloseRequested: { [weak self] closed in
+                self?.debugWindowControllers.removeValue(forKey: closed.session.id)?.close()
                 self?.windowControllers.removeAll { $0 === closed }
             }
         )
@@ -119,6 +138,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         controller.startReceiver()
+    }
+
+    private func openDebugWindow(for session: AirPlayReceiverSession) {
+        if let existing = debugWindowControllers[session.id] {
+            existing.showWindow(nil)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let debugWC = DebugWindowController(session: session) { [weak self] sessionID in
+            self?.debugWindowControllers.removeValue(forKey: sessionID)
+        }
+        if let mainFrame = activeController()?.window?.frame {
+            debugWC.window?.setFrameOrigin(NSPoint(x: mainFrame.maxX + 16, y: mainFrame.minY))
+        } else {
+            debugWC.window?.center()
+        }
+        debugWindowControllers[session.id] = debugWC
+        debugWC.showWindow(nil)
+        debugWC.window?.makeKeyAndOrderFront(nil)
     }
 
     private func activeController() -> AirPlayWindowController? {
@@ -167,7 +205,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         muteItem.keyEquivalentModifierMask = [.command, .shift]
         let pinItem = streamMenu.addItem(withTitle: "Always on Top", action: #selector(toggleAlwaysOnTopAction(_:)), keyEquivalent: "t")
         pinItem.keyEquivalentModifierMask = [.command, .option]
-        streamMenu.addItem(withTitle: "Show / Hide Debug Info", action: #selector(toggleDebugInfoAction(_:)), keyEquivalent: "d")
+        streamMenu.addItem(withTitle: "Show / Hide Debug Overlay", action: #selector(toggleDebugInfoAction(_:)), keyEquivalent: "d")
+        let debugWinItem = streamMenu.addItem(withTitle: "Open / Close Debug Window", action: #selector(openDebugWindowAction(_:)), keyEquivalent: "d")
+        debugWinItem.keyEquivalentModifierMask = [.command, .shift]
         streamMenu.addItem(withTitle: "Toggle Low Latency Mode", action: #selector(toggleLowLatencyAction(_:)), keyEquivalent: "l")
         streamMenu.addItem(.separator())
         streamMenu.addItem(withTitle: "Disconnect Device", action: #selector(disconnectClientAction(_:)), keyEquivalent: "")

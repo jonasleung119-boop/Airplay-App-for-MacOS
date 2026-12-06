@@ -4,6 +4,7 @@ import CoreMedia
 import Foundation
 import os
 import QuartzCore
+import VideoToolbox
 
 struct VideoTelemetrySnapshot: Equatable {
     var framesTotal: UInt64 = 0
@@ -15,9 +16,11 @@ struct VideoTelemetrySnapshot: Equatable {
     var lastFrameBytes: Int = 0
     var codecName: String = "H.264"
     var dimensions: CGSize = .zero
+    var usingRealTimeVT: Bool = false
 }
 
-/// Hardware-accelerated, zero-extra-copy H.264 / HEVC Annex-B video decoder and renderer backed by `AVSampleBufferDisplayLayer`.
+/// Hardware-accelerated real-time H.264 / HEVC decoder using `VTDecompressionSession` (`RealTime = true`)
+/// outputting IOSurface-backed frames directly into `AVSampleBufferDisplayLayer`.
 final class VideoStreamRenderer {
     let displayLayer: AVSampleBufferDisplayLayer
 
@@ -26,6 +29,10 @@ final class VideoStreamRenderer {
     private struct State {
         var currentCodecIsH265: Bool = false
         var formatDescription: CMVideoFormatDescription?
+        var vtSession: VTDecompressionSession?
+        var decodedFormatDescription: CMVideoFormatDescription?
+        var decodedWidth: Int = 0
+        var decodedHeight: Int = 0
         var latestVPS: Data?
         var latestSPS: Data?
         var latestPPS: Data?
@@ -48,7 +55,14 @@ final class VideoStreamRenderer {
         let layer = AVSampleBufferDisplayLayer()
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = NSColor.black.cgColor
+        layer.preventsDisplaySleepDuringVideoPlayback = true
         self.displayLayer = layer
+    }
+
+    deinit {
+        stateLock.withLock { state in
+            Self.teardownVTSession(&state)
+        }
     }
 
     func updateCodecAndSize(isH265: Bool, width: Int, height: Int) {
@@ -112,7 +126,6 @@ final class VideoStreamRenderer {
 
             Self.scanAnnexBNALUs(ptr: ptr, count: count, into: &state.naluSlices)
             guard !state.naluSlices.isEmpty else {
-                // UxPlay sets byte[0] = 1 when decryption fails.
                 state.droppedPackets += 1
                 return
             }
@@ -174,10 +187,17 @@ final class VideoStreamRenderer {
 
             if paramSetsChanged {
                 reportedSize = Self.rebuildFormatDescription(state: &state, isH265: isH265)
+                if let fmt = state.formatDescription {
+                    Self.ensureVTSession(&state, formatDescription: fmt)
+                }
             }
 
             guard let formatDescription = state.formatDescription, !sampleSliceIndices.isEmpty, totalSampleLength > 0 else {
                 return
+            }
+
+            if state.vtSession == nil {
+                Self.ensureVTSession(&state, formatDescription: formatDescription)
             }
 
             guard let rawBuffer = malloc(totalSampleLength) else {
@@ -235,12 +255,69 @@ final class VideoStreamRenderer {
                 sampleBufferOut: &sampleBuffer
             )
 
-            guard sampleStatus == noErr, let sampleBuffer else {
+            guard sampleStatus == noErr, let compressedSample = sampleBuffer else {
                 state.droppedPackets += 1
                 return
             }
 
-            if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true),
+            var renderedSample: CMSampleBuffer?
+            if let vtSession = state.vtSession {
+                final class DecodedFrameBox: @unchecked Sendable {
+                    var imageBuffer: CVImageBuffer?
+                }
+                let frameBox = DecodedFrameBox()
+                var infoFlags = VTDecodeInfoFlags()
+                let decodeStatus = VTDecompressionSessionDecodeFrame(
+                    vtSession,
+                    sampleBuffer: compressedSample,
+                    flags: [],
+                    infoFlagsOut: &infoFlags
+                ) { status, _, imageBuffer, _, _ in
+                    if status == noErr, let imageBuffer {
+                        frameBox.imageBuffer = imageBuffer
+                    }
+                }
+
+                if decodeStatus == kVTInvalidSessionErr {
+                    Self.teardownVTSession(&state)
+                } else if decodeStatus == noErr, let decodedImage = frameBox.imageBuffer {
+                    let imgW = CVPixelBufferGetWidth(decodedImage)
+                    let imgH = CVPixelBufferGetHeight(decodedImage)
+                    if state.decodedFormatDescription == nil || state.decodedWidth != imgW || state.decodedHeight != imgH {
+                        var imgDesc: CMVideoFormatDescription?
+                        if CMVideoFormatDescriptionCreateForImageBuffer(
+                            allocator: kCFAllocatorDefault,
+                            imageBuffer: decodedImage,
+                            formatDescriptionOut: &imgDesc
+                        ) == noErr, let imgDesc {
+                            state.decodedFormatDescription = imgDesc
+                            state.decodedWidth = imgW
+                            state.decodedHeight = imgH
+                        }
+                    }
+
+                    if let imgDesc = state.decodedFormatDescription {
+                        var outTiming = CMSampleTimingInfo(
+                            duration: .invalid,
+                            presentationTimeStamp: CMClockGetTime(hostClock),
+                            decodeTimeStamp: .invalid
+                        )
+                        var outSample: CMSampleBuffer?
+                        if CMSampleBufferCreateReadyWithImageBuffer(
+                            allocator: kCFAllocatorDefault,
+                            imageBuffer: decodedImage,
+                            formatDescription: imgDesc,
+                            sampleTiming: &outTiming,
+                            sampleBufferOut: &outSample
+                        ) == noErr {
+                            renderedSample = outSample
+                        }
+                    }
+                }
+            }
+
+            let sampleToEnqueue = renderedSample ?? compressedSample
+            if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleToEnqueue, createIfNecessary: true),
                CFArrayGetCount(attachments) > 0 {
                 let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
                 CFDictionarySetValue(
@@ -251,10 +328,10 @@ final class VideoStreamRenderer {
             }
 
             let renderer = displayLayer.sampleBufferRenderer
-            if renderer.status == .failed {
+            if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
                 renderer.flush()
             }
-            renderer.enqueue(sampleBuffer)
+            renderer.enqueue(sampleToEnqueue)
 
             state.framesTotal += 1
             state.framesInterval += 1
@@ -310,7 +387,8 @@ final class VideoStreamRenderer {
                 networkLatencyMs: state.networkLatencyMsEMA,
                 lastFrameBytes: state.lastFrameBytes,
                 codecName: state.currentCodecIsH265 ? "HEVC" : "H.264",
-                dimensions: state.lastReportedDimensions
+                dimensions: state.lastReportedDimensions,
+                usingRealTimeVT: state.vtSession != nil
             )
             state.bytesInterval = 0
             state.framesInterval = 0
@@ -321,10 +399,52 @@ final class VideoStreamRenderer {
     // MARK: - Private Helpers
 
     private static func resetParameterSets(_ state: inout State) {
+        teardownVTSession(&state)
         state.formatDescription = nil
+        state.decodedFormatDescription = nil
+        state.decodedWidth = 0
+        state.decodedHeight = 0
         state.latestVPS = nil
         state.latestSPS = nil
         state.latestPPS = nil
+    }
+
+    private static func teardownVTSession(_ state: inout State) {
+        if let vt = state.vtSession {
+            VTDecompressionSessionInvalidate(vt)
+            state.vtSession = nil
+        }
+    }
+
+    private static func ensureVTSession(_ state: inout State, formatDescription: CMVideoFormatDescription) {
+        if let existing = state.vtSession,
+           VTDecompressionSessionCanAcceptFormatDescription(existing, formatDescription: formatDescription) {
+            return
+        }
+        teardownVTSession(&state)
+
+        let decoderSpec: [CFString: Any] = [
+            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true
+        ]
+        let pixelBufferAttrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey: [:],
+            kCVPixelBufferMetalCompatibilityKey: true
+        ]
+
+        var newSession: VTDecompressionSession?
+        let status = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: formatDescription,
+            decoderSpecification: decoderSpec as CFDictionary,
+            imageBufferAttributes: pixelBufferAttrs as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &newSession
+        )
+
+        guard status == noErr, let newSession else { return }
+        VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        state.vtSession = newSession
     }
 
     private static func rebuildFormatDescription(state: inout State, isH265: Bool) -> CGSize? {
