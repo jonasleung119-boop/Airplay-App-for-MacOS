@@ -306,7 +306,7 @@ httpd_accept_connection(httpd_t *httpd, int server_fd, int is_ipv6)
 
     {
         int nodelay = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const void *) &nodelay, sizeof(nodelay));
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *) &nodelay, sizeof(nodelay));
     }
 
     local_saddrlen = sizeof(local_saddr);

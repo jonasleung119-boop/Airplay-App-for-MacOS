@@ -1,0 +1,4 @@
+#include <windows.h>
+
+101 ICON "AppIcon.ico"
+1 RT_MANIFEST "AirPlayTab.manifest"

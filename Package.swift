@@ -13,6 +13,7 @@ let package = Package(
         .target(
             name: "CUxPlay",
             path: "Sources/CUxPlay",
+            exclude: ["src/mdnsd", "LICENSES"],
             sources: ["src"],
             publicHeadersPath: "include",
             cSettings: [

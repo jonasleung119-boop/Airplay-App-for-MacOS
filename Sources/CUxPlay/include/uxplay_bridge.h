@@ -15,6 +15,8 @@ typedef struct ux_server_config_s {
     uint8_t hw_addr[6];
     const char *device_id;       // e.g. "AA:BB:CC:DD:EE:FF"
     unsigned short port;         // 0 for ephemeral port
+    unsigned short mirror_port;  // 0 for ephemeral port
+    unsigned short udp_ports[3]; // {timing, control, data}, 0 for ephemeral
     unsigned short width;        // 0 for default
     unsigned short height;       // 0 for default
     unsigned short refresh_rate; // 0 for default (60)
@@ -68,6 +70,8 @@ void ux_server_disconnect(ux_server_t *server);
 void ux_server_set_log_level(ux_server_t *server, int level);
 int ux_server_get_dnssd_fd(ux_server_t *server, int service);
 int ux_server_process_dnssd(ux_server_t *server, int service);
+const char *ux_server_get_pk(ux_server_t *server);
+uint64_t ux_server_get_features(ux_server_t *server);
 uint64_t ux_get_local_time_ns(void);
 
 #ifdef __cplusplus

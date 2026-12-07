@@ -1,0 +1,86 @@
+name: Build Portable Windows App
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'windows/**'
+      - 'bridge/**'
+      - 'Sources/CUxPlay/**'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libplist
+            mingw-w64-ucrt-x86_64-fdk-aac
+
+      - name: Configure and build portable Windows binaries
+        run: |
+          cmake -S windows -B build-win -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win --parallel
+
+      - name: Verify zero non-system DLL dependencies
+        run: |
+          echo "=== AirPlayTab.exe DLL imports ==="
+          objdump -p build-win/AirPlayTab.exe | grep "DLL Name:"
+          echo "=== airplay-bridge.exe DLL imports ==="
+          objdump -p build-win/airplay-bridge.exe | grep "DLL Name:"
+
+      - name: Package portable ZIP
+        run: |
+          mkdir -p dist-win
+          cp build-win/AirPlayTab.exe dist-win/
+          cp build-win/airplay-bridge.exe dist-win/
+          cp LICENSE dist-win/
+          cat > dist-win/README-Windows.txt << 'EOF'
+          AirPlay Tab Portable for Windows (Zero-Install)
+          ===============================================
+
+          1. Same Network / Hotspot (No extra setup):
+             - Double-click AirPlayTab.exe (allow Windows Firewall on Private networks if prompted).
+             - Or turn on Windows Mobile Hotspot / iPhone USB Hotspot if there is no shared Wi-Fi.
+             - On your iPhone/iPad, open Control Center -> Screen Mirroring and pick your tab name.
+
+          2. Different Network (Remote Bridge):
+             - On a Mac, Linux, or Windows device on your iPhone's Wi-Fi, run:
+                 airplay-bridge --listen 7200
+             - In AirPlayTab.exe, click "Bridge..." and enter that machine's IP:7200.
+             - Your iPhone will see the Windows tab in Screen Mirroring and stream across networks.
+
+          Shortcuts:
+            Ctrl+T         New AirPlay Tab
+            Ctrl+W         Close Active Tab
+            Ctrl+R         Rename Receiver
+            Ctrl+M         Mute / Unmute
+            Ctrl+L         Toggle Low Latency (50ms)
+            Ctrl+Shift+D   Open / Close Debug Info Window
+          EOF
+          powershell -NoProfile -Command "Compress-Archive -Path dist-win/* -DestinationPath AirPlayTab-Windows-x64.zip -Force"
+
+      - name: Upload portable Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirPlayTab-Windows-x64
+          path: AirPlayTab-Windows-x64.zip

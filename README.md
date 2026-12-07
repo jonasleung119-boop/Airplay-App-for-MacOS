@@ -39,8 +39,23 @@ open "build/AirPlay Tab.app"
 ## Usage
 
 1. Launch **AirPlay Tab.app** and allow **Local Network** access if macOS prompts.
-2. On your iPhone or iPad, open **Control Center → Screen Mirroring** and choose the receiver name shown in your tab (e.g., `Mac AirPlay`).
+2. On your iPhone or iPad, open **Control Center → Screen Mirroring** and choose the receiver name shown in your tab (e.g., `Mac (Tab 1)`).
 3. Press **`⌘T`** (or click **`+`** in the tab bar) to spin up another AirPlay receiver tab for a second Apple device.
+4. Press **`⇧⌘D`** to open the live **Debug Info** inspector in a separate window (`⌘D` toggles the inline overlay).
+
+## Windows Portable Edition (`windows/`) & Cross-Network Bridge (`bridge/`)
+
+The `windows/` directory provides a **zero-install, single-file portable Windows x64 app** (`AirPlayTab.exe`) using native Win32 tabs, Direct3D 11 + Media Foundation hardware H.264/HEVC decoding, WASAPI audio, and UxPlay's built-in `mdnsd` (no Bonjour or GStreamer installer required).
+
+### Download / CI Build
+GitHub Actions (`.github/workflows/build-windows.yml`) automatically builds `AirPlayTab-Windows-x64.zip` containing `AirPlayTab.exe` and `airplay-bridge.exe` using MSYS2 `UCRT64` static linking.
+
+### Mirroring When Not on the Same Wi-Fi Network
+Native iOS Control Center AirPlay requires same-subnet mDNS or Apple AWDL (not available on Windows). You have two zero-install ways to mirror without shared Wi-Fi:
+1. **Windows Mobile Hotspot or iPhone USB/Wi-Fi Hotspot**: Enable Mobile Hotspot on Windows (or Personal Hotspot on iPhone); `AirPlayTab.exe` automatically advertises on that direct interface.
+2. **Remote AirPlay Bridge (`airplay-bridge`)**:
+   - Run `airplay-bridge --listen 7200` on any Mac, Linux, or Windows machine on your iPhone's Wi-Fi (or reachable via Tailscale/VPN/port-forward).
+   - In `AirPlayTab.exe`, click **`Bridge...`** and enter `<bridge-host>:7200` to tunnel AirPlay + Mirroring + Audio across networks.
 
 ## License
 

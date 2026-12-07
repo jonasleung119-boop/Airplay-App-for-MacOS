@@ -7,6 +7,7 @@
 
 #include "dnssd.h"
 #include "logger.h"
+#include "netutils.h"
 #include "raop.h"
 #include "raop_ntp.h"
 #include "srp.h"
@@ -20,11 +21,15 @@ struct ux_server_s {
     double current_volume;
     int pin_pw;
     int log_level;
+    char pk_hex[128];
 };
 
 static pthread_once_t g_ux_once = PTHREAD_ONCE_INIT;
 
 static void ux_global_init_once(void) {
+#ifdef _WIN32
+    netutils_init();
+#endif
     ntp_global_init();
     srp_random_seed(NULL, 0);
 }
@@ -365,8 +370,8 @@ ux_server_t *ux_server_start(const ux_server_config_t *config,
         raop_set_plist(server->raop, "pin", config->pin_code);
     }
 
-    unsigned short tcp_ports[2] = { 0, config->port };
-    unsigned short udp_ports[3] = { 0, 0, 0 };
+    unsigned short tcp_ports[2] = { config->mirror_port, config->port };
+    unsigned short udp_ports[3] = { config->udp_ports[0], config->udp_ports[1], config->udp_ports[2] };
     raop_set_tcp_ports(server->raop, tcp_ports);
     raop_set_udp_ports(server->raop, udp_ports);
 
@@ -381,6 +386,9 @@ ux_server_t *ux_server_start(const ux_server_config_t *config,
 
     raop_set_port(server->raop, bound_port);
     raop_set_dnssd(server->raop, server->dnssd);
+    if (server->dnssd->pk) {
+        snprintf(server->pk_hex, sizeof(server->pk_hex), "%s", server->dnssd->pk);
+    }
 
     int reg_err = dnssd_register_raop(server->dnssd, bound_port);
     if (reg_err != 0) {
@@ -451,6 +459,20 @@ int ux_server_process_dnssd(ux_server_t *server, int service) {
         return -1;
     }
     return dnssd_process_service(server->dnssd, service);
+}
+
+const char *ux_server_get_pk(ux_server_t *server) {
+    if (!server) {
+        return "";
+    }
+    return server->pk_hex;
+}
+
+uint64_t ux_server_get_features(ux_server_t *server) {
+    if (!server || !server->dnssd) {
+        return 0;
+    }
+    return dnssd_get_airplay_features(server->dnssd);
 }
 
 uint64_t ux_get_local_time_ns(void) {
