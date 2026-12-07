@@ -47,6 +47,10 @@ jobs:
           objdump -p build-win/AirPlayTab.exe | grep "DLL Name:"
           echo "=== airplay-bridge.exe DLL imports ==="
           objdump -p build-win/airplay-bridge.exe | grep "DLL Name:"
+          if objdump -p build-win/AirPlayTab.exe build-win/airplay-bridge.exe | grep -iE "DLL Name:.*(libwinpthread|libstdc\+\+|libgcc|libcrypto|libplist|fdk-aac)"; then
+            echo "ERROR: Non-system DLL dependency detected!"
+            exit 1
+          fi
 
       - name: Package portable ZIP
         run: |

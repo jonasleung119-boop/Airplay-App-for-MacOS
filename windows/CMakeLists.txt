@@ -57,6 +57,7 @@ target_compile_definitions(uxplay_core PUBLIC
 # Prefer static archives on MinGW UCRT64 so AirPlayTab.exe has zero external DLL dependencies.
 find_library(LIBPLIST_STATIC NAMES libplist-2.0.a HINTS ${PLIST_LIBRARY_DIRS})
 find_library(LIBCRYPTO_STATIC NAMES libcrypto.a HINTS ${OPENSSL_LIBRARIES})
+find_library(LIBPTHREAD_STATIC NAMES libwinpthread.a libpthread.a)
 
 if(LIBPLIST_STATIC)
     set(PLIST_LINK_TARGET "${LIBPLIST_STATIC}")
@@ -70,10 +71,16 @@ else()
     set(CRYPTO_LINK_TARGET OpenSSL::Crypto)
 endif()
 
+if(LIBPTHREAD_STATIC)
+    set(PTHREAD_LINK_TARGET "${LIBPTHREAD_STATIC}")
+else()
+    set(PTHREAD_LINK_TARGET pthread)
+endif()
+
 target_link_libraries(uxplay_core PUBLIC
     ${CRYPTO_LINK_TARGET}
     ${PLIST_LINK_TARGET}
-    pthread
+    ${PTHREAD_LINK_TARGET}
     ws2_32
     iphlpapi
     bcrypt
@@ -141,9 +148,6 @@ if(MINGW)
         -static
         -static-libgcc
         -static-libstdc++
-        -Wl,-Bstatic
-        -lpthread
-        -Wl,-Bdynamic
     )
 endif()
 
@@ -169,7 +173,7 @@ target_compile_definitions(airplay-bridge PRIVATE
 )
 
 target_link_libraries(airplay-bridge PRIVATE
-    pthread
+    ${PTHREAD_LINK_TARGET}
     ws2_32
     iphlpapi
 )
@@ -178,8 +182,5 @@ if(MINGW)
     target_link_options(airplay-bridge PRIVATE
         -static
         -static-libgcc
-        -Wl,-Bstatic
-        -lpthread
-        -Wl,-Bdynamic
     )
 endif()
