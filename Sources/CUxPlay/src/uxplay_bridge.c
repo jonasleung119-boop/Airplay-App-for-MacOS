@@ -448,17 +448,29 @@ void ux_server_set_log_level(ux_server_t *server, int level) {
 }
 
 int ux_server_get_dnssd_fd(ux_server_t *server, int service) {
+#ifdef EXTERNAL_DNS_SD
     if (!server || !server->dnssd) {
         return -1;
     }
     return dnssd_get_service_fd(server->dnssd, service);
+#else
+    (void) server;
+    (void) service;
+    return -1;
+#endif
 }
 
 int ux_server_process_dnssd(ux_server_t *server, int service) {
+#ifdef EXTERNAL_DNS_SD
     if (!server || !server->dnssd) {
         return -1;
     }
     return dnssd_process_service(server->dnssd, service);
+#else
+    (void) server;
+    (void) service;
+    return 0;
+#endif
 }
 
 const char *ux_server_get_pk(ux_server_t *server) {

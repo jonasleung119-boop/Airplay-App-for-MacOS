@@ -6,6 +6,7 @@
 #include <iphlpapi.h>
 #include <mfapi.h>
 
+#include <shlobj.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -118,6 +119,49 @@ std::vector<std::string> getLocalIPv4Addresses() {
     return ips;
 }
 
+std::string getSavedBridgeEndpoint() {
+    char appdata[MAX_PATH] = {0};
+    if (!GetEnvironmentVariableA("LOCALAPPDATA", appdata, MAX_PATH) || !appdata[0]) return "";
+    std::string path = std::string(appdata) + "\\AirPlayTab\\bridge.txt";
+    FILE *f = fopen(path.c_str(), "rb");
+    if (!f) return "";
+    char buf[256] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    std::string res(buf, n);
+    while (!res.empty() && (res.back() == '\r' || res.back() == '\n' || res.back() == ' ')) res.pop_back();
+    return res;
+}
+
+void saveBridgeEndpoint(const std::string &endpoint) {
+    char appdata[MAX_PATH] = {0};
+    if (!GetEnvironmentVariableA("LOCALAPPDATA", appdata, MAX_PATH) || !appdata[0]) return;
+    std::string dir = std::string(appdata) + "\\AirPlayTab";
+    CreateDirectoryA(dir.c_str(), nullptr);
+    std::string path = dir + "\\bridge.txt";
+    if (endpoint.empty()) {
+        DeleteFileA(path.c_str());
+        return;
+    }
+    FILE *f = fopen(path.c_str(), "wb");
+    if (f) {
+        fwrite(endpoint.data(), 1, endpoint.size(), f);
+        fclose(f);
+    }
+}
+
+void parseHostPort(const std::string &hp, std::string &out_host, uint16_t &out_port) {
+    auto colon = hp.rfind(':');
+    if (colon != std::string::npos) {
+        out_host = hp.substr(0, colon);
+        int p = atoi(hp.substr(colon + 1).c_str());
+        out_port = (p > 0 && p <= 65535) ? (uint16_t) p : 7200;
+    } else {
+        out_host = hp;
+        out_port = 7200;
+    }
+}
+
 struct TabSession {
     int tab_index = 1;
     std::string receiver_name;
@@ -208,6 +252,9 @@ struct AppState {
     int next_tab_num = 1;
     int active_tab = 0;
     std::vector<std::unique_ptr<TabSession>> tabs;
+    std::string startup_bridge;
+    std::vector<std::string> last_ip_snapshot;
+    int net_check_ticks = 0;
 };
 
 AppState g_app;
@@ -548,6 +595,11 @@ void createNewTab() {
     s->main_hwnd = g_app.main_hwnd;
     s->receiver_name = getHostNameUtf8() + " (Tab " + std::to_string(s->tab_index) + ")";
 
+    if (s->tab_index == 1 && !g_app.startup_bridge.empty()) {
+        parseHostPort(g_app.startup_bridge, s->bridge_host, s->bridge_port);
+        s->bridge_enabled = !s->bridge_host.empty();
+    }
+
     // Unique locally administered MAC
     for (int i = 0; i < 6; ++i) {
         s->hw_addr[i] = (uint8_t) ((GetTickCount64() >> (i * 5)) ^ (s->tab_index * 37 + i * 73));
@@ -742,16 +794,9 @@ void promptRemoteBridge() {
             L"Enter bridge host:port (run airplay-bridge --listen 7200 on iPhone's network):",
             val)) {
         std::string utf8 = wideToUtf8(val);
-        auto colon = utf8.rfind(':');
-        if (colon != std::string::npos) {
-            s->bridge_host = utf8.substr(0, colon);
-            int p = atoi(utf8.substr(colon + 1).c_str());
-            s->bridge_port = (p > 0 && p <= 65535) ? (uint16_t) p : 7200;
-        } else {
-            s->bridge_host = utf8;
-            s->bridge_port = 7200;
-        }
+        parseHostPort(utf8, s->bridge_host, s->bridge_port);
         s->bridge_enabled = !s->bridge_host.empty();
+        saveBridgeEndpoint(s->bridge_enabled ? (s->bridge_host + ":" + std::to_string(s->bridge_port)) : "");
         startSession(s);
         updateActiveTabVisibility();
     }
@@ -961,6 +1006,25 @@ void toggleDebugWindow() {
 }
 
 void refreshTelemetryAll() {
+    // Auto-reannounce idle tabs if Windows network adapters change (e.g., Mobile Hotspot / USB Hotspot enabled)
+    g_app.net_check_ticks += 1;
+    if (g_app.net_check_ticks >= 8) {
+        g_app.net_check_ticks = 0;
+        auto cur_ips = getLocalIPv4Addresses();
+        if (g_app.last_ip_snapshot.empty()) {
+            g_app.last_ip_snapshot = cur_ips;
+        } else if (cur_ips != g_app.last_ip_snapshot) {
+            g_app.last_ip_snapshot = cur_ips;
+            for (auto &up : g_app.tabs) {
+                if (!up->is_streaming) {
+                    up->appendLog("Network adapters changed; auto-reannouncing AirPlay...");
+                    startSession(up.get());
+                }
+            }
+            updateActiveTabVisibility();
+        }
+    }
+
     auto now = std::chrono::steady_clock::now();
     for (auto &up : g_app.tabs) {
         TabSession *s = up.get();
@@ -1214,6 +1278,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 case ID_MENU_BRIDGE_STOP:
                     if (s) {
                         s->bridge_enabled = false;
+                        saveBridgeEndpoint("");
                         startSession(s);
                         updateActiveTabVisibility();
                     }
@@ -1261,8 +1326,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR pCmdLine, int nCmdShow) {
     g_app.hinst = hInstance;
+    g_app.startup_bridge = getSavedBridgeEndpoint();
+    if (pCmdLine && pCmdLine[0]) {
+        std::string cmd = wideToUtf8(pCmdLine);
+        auto pos = cmd.find("--bridge ");
+        if (pos != std::string::npos) {
+            std::string rest = cmd.substr(pos + 9);
+            auto sp = rest.find(' ');
+            g_app.startup_bridge = (sp == std::string::npos) ? rest : rest.substr(0, sp);
+        }
+    }
 
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);

@@ -368,24 +368,44 @@ static uint32_t mdns_get_default_ipv4(void)
     }
     
     if (dwRetVal == NO_ERROR) {
+        uint32_t fallback_addr = 0;
+        uint32_t hotspot_addr = 0;
         PIP_ADAPTER_ADDRESSES pCurr = pAddresses;
         while (pCurr) {
-            // Precise target filters to bypass the Hyper-V virtual adapter loopback capture
-            if (pCurr->OperStatus == IfOperStatusUp && 
+            if (pCurr->OperStatus == IfOperStatusUp &&
                 pCurr->IfType != IF_TYPE_SOFTWARE_LOOPBACK &&
-                pCurr->FirstGatewayAddress != NULL && 
                 wcsstr(pCurr->Description, L"Hyper-V") == NULL &&
-                wcsstr(pCurr->Description, L"Virtual") == NULL &&
                 wcsstr(pCurr->Description, L"WSL") == NULL &&
-                wcsstr(pCurr->Description, L"vEthernet") == NULL) {
-                
-                if (pCurr->FirstUnicastAddress != NULL) {
-                    struct sockaddr_in *sockaddr_ipv4 = (struct sockaddr_in *)pCurr->FirstUnicastAddress->Address.lpSockaddr;
-                    addr = sockaddr_ipv4->sin_addr.s_addr;
-                    break; 
+                wcsstr(pCurr->Description, L"vEthernet") == NULL &&
+                wcsstr(pCurr->Description, L"VMware") == NULL &&
+                wcsstr(pCurr->Description, L"VirtualBox") == NULL &&
+                pCurr->FirstUnicastAddress != NULL) {
+                struct sockaddr_in *sockaddr_ipv4 = (struct sockaddr_in *) pCurr->FirstUnicastAddress->Address.lpSockaddr;
+                if (sockaddr_ipv4 && sockaddr_ipv4->sin_addr.s_addr != 0) {
+                    uint32_t ip_host = ntohl(sockaddr_ipv4->sin_addr.s_addr);
+                    // Ignore link-local 169.254.x.x unless nothing else exists
+                    int is_link_local = ((ip_host >> 16) == 0xA9FE);
+                    int is_hotspot = (wcsstr(pCurr->Description, L"Wi-Fi Direct") != NULL) ||
+                                     (ip_host == 0xC0A88901U); // 192.168.137.1
+
+                    if (!is_link_local) {
+                        if (pCurr->FirstGatewayAddress != NULL &&
+                            wcsstr(pCurr->Description, L"Virtual") == NULL) {
+                            addr = sockaddr_ipv4->sin_addr.s_addr;
+                            break;
+                        }
+                        if (is_hotspot && hotspot_addr == 0) {
+                            hotspot_addr = sockaddr_ipv4->sin_addr.s_addr;
+                        } else if (fallback_addr == 0) {
+                            fallback_addr = sockaddr_ipv4->sin_addr.s_addr;
+                        }
+                    }
                 }
             }
             pCurr = pCurr->Next;
+        }
+        if (addr == 0) {
+            addr = hotspot_addr ? hotspot_addr : fallback_addr;
         }
     }
     free(pAddresses);
