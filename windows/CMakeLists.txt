@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(PkgConfig REQUIRED)
+set(OPENSSL_USE_STATIC_LIBS TRUE)
 find_package(OpenSSL REQUIRED)
 
 pkg_search_module(PLIST REQUIRED libplist-2.0)
@@ -48,6 +49,7 @@ target_compile_definitions(uxplay_core PUBLIC
     NOHOLD
     PLIST_210
     PLIST_230
+    LIBPLIST_STATIC
     OPENSSL_API_COMPAT=0x10101000L
     STANDALONE
 )
@@ -135,6 +137,7 @@ target_link_libraries(AirPlayTab PRIVATE
 
 if(MINGW)
     target_link_options(AirPlayTab PRIVATE
+        -municode
         -static
         -static-libgcc
         -static-libstdc++
