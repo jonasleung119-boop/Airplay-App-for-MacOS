@@ -335,24 +335,14 @@ struct WinVideoRenderer::Impl {
 
         if (!mft) return false;
 
-        // Enable low-latency decoding if supported by this MFT
-        ICodecAPI *codec_api = nullptr;
-        if (SUCCEEDED(mft->QueryInterface(IID_PPV_ARGS(&codec_api))) && codec_api) {
-            VARIANT var;
-            VariantInit(&var);
-            var.vt = VT_BOOL;
-            var.boolVal = VARIANT_TRUE;
-            codec_api->SetValue(&kCODECAPI_AVLowLatencyMode, &var);
-            SafeRelease(codec_api);
-        }
-
-        // Unlock async MFT if needed
+        // Unlock async MFT and enable low-latency mode if supported
         IMFAttributes *attrs = nullptr;
         if (SUCCEEDED(mft->GetAttributes(&attrs)) && attrs) {
             UINT32 is_async = 0;
             if (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC, &is_async)) && is_async) {
                 attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
             }
+            attrs->SetUINT32(kCODECAPI_AVLowLatencyMode, TRUE);
             SafeRelease(attrs);
         }
 
