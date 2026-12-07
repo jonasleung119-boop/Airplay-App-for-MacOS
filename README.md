@@ -5,17 +5,17 @@ A native AirPlay Receiver app for **macOS** and **Windows** that lets you mirror
 ## Download
 
 <p align="left">
-  <a href="https://github.com/jonasleung119-boop/Airplay-App-for-MacOS/releases/latest/download/AirPlayTab-macOS-arm64.zip">
-    <img src="https://img.shields.io/badge/Download%20for%20macOS-Apple%20Silicon%20(.zip)-0071E3?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS" />
+  <a href="https://github.com/jonasleung119-boop/Airplay-App-for-MacOS/releases/latest/download/AirPlayTab-macOS-arm64.dmg">
+    <img src="https://img.shields.io/badge/Download%20for%20macOS-AirPlay%20Tab%20(.dmg)-0071E3?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS" />
   </a>
   &nbsp;
-  <a href="https://github.com/jonasleung119-boop/Airplay-App-for-MacOS/releases/latest/download/AirPlayTab-Windows-x64.zip">
-    <img src="https://img.shields.io/badge/Download%20for%20Windows-Portable%20x64%20(.zip)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" />
+  <a href="https://github.com/jonasleung119-boop/Airplay-App-for-MacOS/releases/latest/download/AirPlayTab.exe">
+    <img src="https://img.shields.io/badge/Download%20for%20Windows-AirPlayTab%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" />
   </a>
 </p>
 
-- **macOS (`AirPlayTab-macOS-arm64.zip`)**: Unzip, drag `AirPlay Tab.app` to Applications (if macOS Gatekeeper warns on first open, right-click → **Open** or run `xattr -cr "/Applications/AirPlay Tab.app"`), and allow **Local Network** access.
-- **Windows (`AirPlayTab-Windows-x64.zip`)**: Zero-install & no admin needed — unzip and double-click `AirPlayTab.exe` (includes `airplay-bridge.exe` for cross-network mirroring).
+- **macOS (`AirPlayTab-macOS-arm64.dmg`)**: Double-click the `.dmg` and drag `AirPlay Tab.app` into **Applications** (a `.app` is a macOS directory bundle, so `.dmg` delivers `AirPlay Tab.app` directly without `.zip`). On first open, allow **Local Network** access (if Gatekeeper warns, right-click → **Open** or run `xattr -cr "/Applications/AirPlay Tab.app"`).
+- **Windows (`AirPlayTab.exe`)**: Direct single-file `.exe` — zero install, no admin needed, double-click to run. For cross-network mirroring, also grab [`airplay-bridge.exe`](https://github.com/jonasleung119-boop/Airplay-App-for-MacOS/releases/latest/download/airplay-bridge.exe).
 - View all releases: [GitHub Releases](https://github.com/jonasleung119-boop/Airplay-App-for-MacOS/releases)
 
 ## Features
@@ -64,7 +64,7 @@ open "build/AirPlay Tab.app"
 The `windows/` directory provides a **zero-install, single-file portable Windows x64 app** (`AirPlayTab.exe`) using native Win32 tabs, Direct3D 11 + Media Foundation hardware H.264/HEVC decoding, WASAPI audio, and UxPlay's built-in `mdnsd` (no Bonjour or GStreamer installer required).
 
 ### Download / CI Build
-Use the **Download for Windows** button above (from [GitHub Releases](https://github.com/jonasleung119-boop/Airplay-App-for-MacOS/releases)), or download the latest CI build from GitHub Actions (`.github/workflows/build-windows.yml`), which builds `AirPlayTab-Windows-x64.zip` containing `AirPlayTab.exe` and `airplay-bridge.exe` using MSYS2 `UCRT64` static linking.
+Use the **Download for Windows (`.exe`)** button above (from [GitHub Releases](https://github.com/jonasleung119-boop/Airplay-App-for-MacOS/releases)), or build from source via GitHub Actions (`.github/workflows/build-windows.yml`), which compiles standalone `AirPlayTab.exe` and `airplay-bridge.exe` using MSYS2 `UCRT64` static linking.
 
 ### Mirroring When Not on the Same Wi-Fi Network
 Native iOS Control Center AirPlay requires same-subnet mDNS or Apple AWDL (not available on Windows). You have two zero-install ways to mirror without shared Wi-Fi:
